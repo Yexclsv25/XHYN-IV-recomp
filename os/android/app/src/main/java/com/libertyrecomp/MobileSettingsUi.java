@@ -19,18 +19,18 @@ final class MobileSettingsUi {
     }
     private static final Choice[] GRAPHICS={
         new Choice("resolution","Output resolution","720p",true,"854x480","540p","720p","900p","1080p"),
-        new Choice("gta4_native_upscaler","Upscaler","native",true,"native","fsr1"),
-        new Choice("gta4_fsr1_quality","FSR quality","quality",true,"ultra_quality","quality","balanced","performance"),
+        new Choice("gta4_native_upscaler","Upscaler","fsr1",true,"native","fsr1"),
+        new Choice("gta4_fsr1_quality","FSR quality","balanced",true,"ultra_quality","quality","balanced","performance"),
         new Choice("gta4_fsr1_sharpness_reduction","FSR softness","0.2",true,0,2,.05),
         new Choice("gta4_native_anti_aliasing","Anti-aliasing","fxaa",false,"off","fxaa","smaa"),
         new Choice("gta4_native_smaa_quality","SMAA quality","low",false,"low","medium","high","ultra"),
         new Choice("gta4_present_mode","VSync","immediate",false,"vsync","immediate"),
         new Choice("gta4_frame_limit","Frame limit","30",false,"0","20","24","25","30","40","45","60","90","120"),
         new Choice("gta4_dynamic_draw_distance","Adaptive draw distance","true",false,"true","false"),
-        new Choice("gta4_draw_distance_scale","Draw distance","0.85",false,.5,1.5,.05),
+        new Choice("gta4_draw_distance_scale","Draw distance","0.75",false,.5,1.5,.05),
         new Choice("gta4_shadow_map_base_size","Shadow detail","256",true,"256","512","768","1024"),
         new Choice("gta4_shadow_distance_scale","Shadow distance","1.0",true,1,4,.25),
-        new Choice("gta4_native_shadow_interval","Sun shadows","1",false,"0","1"),
+        new Choice("gta4_native_shadow_interval","Sun shadows","2",false,"0","1","2"),
         new Choice("gta4_reflection_resolution","Reflection resolution","original",true,"quarter","half","original","1080p","full"),
         new Choice("gta4_water_reflection_resolution","Water reflection resolution","inherit",true,"inherit","quarter","half","original","1080p","full"),
         new Choice("gta4_mirror_reflection_resolution","Mirror reflection resolution","inherit",true,"inherit","quarter","half","original","1080p","full"),
@@ -200,8 +200,8 @@ final class MobileSettingsUi {
                 boolean restart=restart(c,before);boolean enabled=(!c.key.equals("ui_sustained")||sustainedSupported(a))&&(!c.key.startsWith("gta4_phone_gyro")||phoneGyroAvailable(a))&&(!c.key.equals("gta4_native_smaa_quality")||"smaa".equals(draft.get("gta4_native_anti_aliasing")))&&(!c.key.startsWith("gta4_fsr1_")||"fsr1".equals(draft.get("gta4_native_upscaler")));
                 LinearLayout row=new LinearLayout(a);row.setGravity(Gravity.CENTER_VERTICAL);row.setBaselineAligned(false);row.setMinimumHeight(ModernUi.dp(a,42));row.setPadding(ModernUi.dp(a,9),ModernUi.dp(a,3),ModernUi.dp(a,9),ModernUi.dp(a,3));row.setBackground(ModernUi.surface(a,0xff202123,10));
                 TextView label=ModernUi.text(a,c.label+(c.key.equals("ui_sustained")&&!sustainedSupported(a)?" · unsupported":"")+(c.key.equals("gta4_present_mode")&&runtime!=null?" · Active: "+runtime.get("gta4_session_present_mode"):"")+(restart?" · restart":""),14,enabled?ModernUi.TEXT:ModernUi.MUTED);label.setFocusable(true);ModernUi.focusableCard(a,label,0xff202123);row.addView(label,new LinearLayout.LayoutParams(0,-2,1.1f));label.setOnClickListener(v->explain.accept(c));label.setOnFocusChangeListener((v,on)->{if(on)explain.accept(c);});
-                if(c.values!=null&&c.values.length==2&&((Arrays.asList(c.values).contains("true")&&Arrays.asList(c.values).contains("false"))||c.key.equals("gta4_present_mode")||c.key.equals("gta4_native_shadow_interval"))){
-                    String onValue=c.key.equals("gta4_disable_tlad_film_grain")?"false":c.key.equals("gta4_present_mode")?"vsync":c.key.equals("gta4_native_shadow_interval")?"1":"true",offValue=c.key.equals("gta4_disable_tlad_film_grain")?"true":c.key.equals("gta4_present_mode")?"immediate":c.key.equals("gta4_native_shadow_interval")?"0":"false";
+                if(c.values!=null&&c.values.length==2&&((Arrays.asList(c.values).contains("true")&&Arrays.asList(c.values).contains("false"))||c.key.equals("gta4_present_mode"))){
+                    String onValue=c.key.equals("gta4_disable_tlad_film_grain")?"false":c.key.equals("gta4_present_mode")?"vsync":"true",offValue=c.key.equals("gta4_disable_tlad_film_grain")?"true":c.key.equals("gta4_present_mode")?"immediate":"false";
                     LinearLayout toggle=new LinearLayout(a);row.addView(toggle,new LinearLayout.LayoutParams(0,-2,1));
                     for(boolean on:new boolean[]{true,false}){Button b=ModernUi.button(a,pretty(c.key,on?onValue:offValue),false);b.setEnabled(enabled);ModernUi.selected(b,(on?onValue:offValue).equals(draft.get(c.key)));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,ModernUi.dp(a,38),1);lp.leftMargin=ModernUi.dp(a,4);toggle.addView(b,lp);b.setOnFocusChangeListener((v,f)->{if(f)explain.accept(c);});b.setOnClickListener(v->{draft.put(c.key,on?onValue:offValue);explain.accept(c);updatePending.run();for(int i=0;i<toggle.getChildCount();i++)ModernUi.selected((Button)toggle.getChildAt(i),(i==0)==on);});}
                 }else if(c.values!=null){
@@ -300,7 +300,7 @@ final class MobileSettingsUi {
             case "gta4_draw_distance_scale":return "Controls how far scenery is drawn. Lower values reduce CPU and GPU work but make distant objects appear later.";
             case "gta4_shadow_map_base_size":return "Resolution of each shadow tile. The full atlas contains several tiles. Higher values sharpen shadows and increase GPU memory and work.";
             case "gta4_shadow_distance_scale":return "Controls how far shadows extend. Longer distances add work and spread the available shadow detail across a larger area.";
-            case "gta4_native_shadow_interval":return "Turns sun shadows on or off. Off reduces work but removes directional shadows.";
+            case "gta4_native_shadow_interval":return "Every 2 frames halves shadow redraws; moving shadows may lag. Off removes sun shadows.";
             case "gta4_reflection_resolution":return "Base size of reflected scenes. Half and Quarter reduce each dimension of the original reflection, saving GPU work and memory with less detail. Higher settings cost more.";
             case "gta4_water_reflection_resolution":return "Resolution of water reflections. Inherit uses the base reflection setting.";
             case "gta4_mirror_reflection_resolution":return "Resolution of mirror reflections. Inherit uses the base reflection setting.";

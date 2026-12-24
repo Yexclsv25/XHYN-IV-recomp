@@ -367,13 +367,13 @@ REXCVAR_DEFINE_UINT32(gta4_fps_guard, 3, "GTA IV/Performance",
                       "the 30 Hz budget (0 = off; 1-3 = environment reflection every other "
                       "frame; shadows are never reduced)")
     .range(0, 3);
-REXCVAR_DEFINE_BOOL(gta4_native_resolve_swap, false, "GTA IV/Graphics/Native Renderer",
+REXCVAR_DEFINE_BOOL(gta4_native_resolve_swap, REX_PLATFORM_ANDROID, "GTA IV/Graphics/Native Renderer",
                     "Resolves that copy a whole surface into a same-format texture and then clear "
                     "the surface exchange the two images instead of copying");
 REXCVAR_DEFINE_BOOL(gta4_native_present_from_surface, true, "GTA IV/Graphics/Native Renderer",
                     "Present the frame's final surface directly instead of first resolving it into "
                     "the RGBA8 frontbuffer when nothing else reads that frontbuffer");
-REXCVAR_DEFINE_BOOL(gta4_native_lazy_resolves, false, "GTA IV/Graphics/Native Renderer",
+REXCVAR_DEFINE_BOOL(gta4_native_lazy_resolves, REX_PLATFORM_ANDROID, "GTA IV/Graphics/Native Renderer",
                     "Skip resolves into textures that no draw, post-processing pass, present or "
                     "CPU readback has used for 120 frames; the first use in a later frame sees "
                     "one stale frame");
@@ -397,7 +397,7 @@ REXCVAR_DEFINE_BOOL(gta4_native_early_fragment_tests, true, "GTA IV/Graphics/Nat
                     "Test depth before pixel shading for draws that write neither depth nor "
                     "stencil (identical image; hidden fragments of alpha-tested/killing shaders "
                     "are not shaded)");
-REXCVAR_DEFINE_BOOL(gta4_native_fs_relaxed_precision, false, "GTA IV/Graphics/Native Renderer",
+REXCVAR_DEFINE_BOOL(gta4_native_fs_relaxed_precision, REX_PLATFORM_ANDROID, "GTA IV/Graphics/Native Renderer",
                     "Experimental: mark pixel shader arithmetic RelaxedPrecision (FP16 where the "
                     "driver lowers mediump; applies when shaders load)");
 REXCVAR_DEFINE_UINT32(gta4_native_ieee_mul, 2, "GTA IV/Graphics/Native Renderer",

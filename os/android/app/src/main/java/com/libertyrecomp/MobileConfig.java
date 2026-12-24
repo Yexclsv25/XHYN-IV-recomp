@@ -41,10 +41,10 @@ final class MobileConfig {
     }
     static final Map<String,String> DEFAULTS=Collections.unmodifiableMap(new LinkedHashMap<String,String>(){{
         put("gta4_present_mode","immediate");put("gta4_motion_blur","false");put("gta4_native_smaa_quality","low");
-        put("gta4_native_anti_aliasing","fxaa");put("gta4_native_upscaler","native");put("gta4_shadow_map_base_size","256");put("gta4_shadow_distance_scale","1.0");
+        put("gta4_native_anti_aliasing","fxaa");put("gta4_native_upscaler","fsr1");put("gta4_fsr1_quality","balanced");put("gta4_native_shadow_interval","2");put("gta4_shadow_map_base_size","256");put("gta4_shadow_distance_scale","1.0");
         put("gta4_reflection_aa","off");put("gta4_reflection_capture_distance","near");
         put("gta4_native_water_reflection_interval","0");put("gta4_native_environment_reflection_interval","0");
-        put("gta4_draw_distance_scale","0.85");put("gta4_native_converted_texture_disk_cache","true");
+        put("gta4_draw_distance_scale","0.75");put("gta4_native_converted_texture_disk_cache","true");
     }});
     static void ensureDefaults(File file)throws IOException {Map<String,String> saved=read(file),missing=new LinkedHashMap<>();for(Map.Entry<String,String> e:DEFAULTS.entrySet())if(!saved.containsKey(e.getKey()))missing.put(e.getKey(),e.getValue());if(!missing.isEmpty())update(file,missing);}
     static void migrateRadarMargin(File file) throws IOException {

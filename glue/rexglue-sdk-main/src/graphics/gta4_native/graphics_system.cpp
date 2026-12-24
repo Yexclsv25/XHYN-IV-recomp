@@ -12008,7 +12008,8 @@ bool Gta4NativeGraphicsSystem::IsNativeGpuProfileFrameActive() const {
 void Gta4NativeGraphicsSystem::AddNativeGpuProfileCounter(performance::Counter counter,
                                                           uint64_t value) {
   if (active_frame_slot_ < native_gpu_profile_state_.frames.size()) {
-    native_gpu_profile_state_.frames[active_frame_slot_].sample_builder.AddCounter(counter, value);
+    NativeGpuProfileFramePayload& frame = native_gpu_profile_state_.frames[active_frame_slot_];
+    if (frame.active) frame.sample_builder.AddCounter(counter, value);
   }
 }
 
@@ -30190,6 +30191,9 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
       CachedDiagnosticsEnabled(rex::diagnostics::Category::kTransition) &&
       transition::IsEnabled() && transition::ActiveTransitionId();
   const bool collect_frame_diagnostics = legacy_diagnostics || transition_trace;
+  // These TEMP counters are read only by the detailed-counters report. Avoid
+  // their classification work and atomics during normal play.
+  const bool collect_temp_counters = REXCVAR_GET(gta4_native_detailed_counters);
   uint64_t invocation = 0;
   if (collect_frame_diagnostics) {
     static std::atomic<uint64_t> invocation_counter{0};
@@ -31686,6 +31690,12 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         phone_batch_trace->run, submitted_frame, current_frame_.size(), phone_probe_commands.size(),
         PhoneTraceConfig().readbacks));
   }
+  const bool phone_trace_enabled = PhoneTraceConfig().enabled;
+  const bool phone_trace_readbacks = PhoneTraceConfig().readbacks;
+  const bool phone_lineage_trace = PhoneTraceConfig().lineage;
+  const bool has_phone_probe_commands = !phone_probe_commands.empty();
+  const bool has_scene_write_checkpoints = !scene_write_checkpoint_ordinals.empty();
+  const bool has_gbuffer_write_checkpoints = !gbuffer_write_checkpoint_ordinals.empty();
   const uint32_t debug_skip_gpu_range = REXCVAR_GET(gta4_native_debug_skip_gpu_range);
   const uint32_t water_reflection_interval = REXCVAR_GET(gta4_native_water_reflection_interval);
   bool skip_water_reflection =
@@ -31868,9 +31878,10 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
       continue;  // Recorded as part of the previous DrawPrimitiveUp batch.
     }
     const NativeCommand& queued_command = current_frame_[command_index];
-    if (REXCVAR_GET(gta4_native_skip_repeated_clears) && !diagnostic_frame && !fire_frame_ &&
-        queued_command.type == CommandType::kClear && queued_command.bytes.size() >= sizeof(ClearCommand) &&
-        command_index + 1 < current_frame_.size()) {
+    if (!diagnostic_frame && !fire_frame_ && queued_command.type == CommandType::kClear &&
+        queued_command.bytes.size() >= sizeof(ClearCommand) &&
+        command_index + 1 < current_frame_.size() &&
+        REXCVAR_GET(gta4_native_skip_repeated_clears)) {
       const auto& next = current_frame_[command_index + 1];
       if (next.type == CommandType::kClear && next.bytes.size() >= sizeof(ClearCommand) &&
           queued_command.pipeline_state && queued_command.pipeline_state == next.pipeline_state) {
@@ -31958,7 +31969,8 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
     const profile::CpuScope detail_command_scope(profile::CpuOp::kRecordCommand);
     phone_frame_trace_ = queued_command.phone_trace;
     phone_record_event_ = phone_frame_trace_ ? phone_frame_trace_->event : 0;
-    phone_lineage_draw_active_ = PhoneTraceConfig().lineage && phone_probe_commands.contains(command_index);
+    phone_lineage_draw_active_ = phone_lineage_trace && has_phone_probe_commands &&
+                                  phone_probe_commands.contains(command_index);
     if (queued_command.type == CommandType::kReleaseResource) {
       if (rendering) {
         end_rendering(__LINE__);
@@ -31989,75 +32001,80 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
     const NativeCommand* command_pointer = &queued_command;
     constexpr uint64_t kDeferredLightingPs9Hash = 0x23C88DA6F953E36Bull;
     constexpr uint32_t kFillerVolumePointTechnique = 11;
-    const std::string ps9_stencil_probe = REXCVAR_GET(gta4_native_light_ps9_stencil_probe);
     const bool ps9_accumulation_draw =
         queued_command.light_trace_technique == kFillerVolumePointTechnique &&
         queued_command.light_trace_mode == 0 && queued_command.pipeline_state &&
         queued_command.pipeline_state->vertex_shader_resource &&
         queued_command.pipeline_state->pixel_shader_resource &&
         queued_command.pipeline_state->pixel_shader_resource->hash == kDeferredLightingPs9Hash;
-    uint64_t ps9_probe_instance = 0;
-    if (ps9_accumulation_draw && queued_command.shader_state &&
-        queued_command.shader_state->vertex_constants) {
-      const std::shared_ptr<const std::vector<uint8_t>> vertex_constants =
-          profile::CpuCall(profile::CpuOp::kConstantMaterialize, [&] { return AuthoritativeConstantState::Materialize(queued_command.shader_state->vertex_constants); });
-      const std::optional<uint32_t> constant_base = DeferredLocalLightConstantBase(
-          queued_command.pipeline_state->vertex_shader_resource->filename);
-      if (vertex_constants && constant_base) {
-        ps9_probe_instance = StableDeferredLocalLightInstanceId(*vertex_constants, *constant_base);
+    if (ps9_accumulation_draw) {
+      const bool legacy_ps9_bypass = REXCVAR_GET(gta4_native_light_ps9_stencil_bypass);
+      const std::string ps9_stencil_probe = REXCVAR_GET(gta4_native_light_ps9_stencil_probe);
+      uint64_t ps9_probe_instance = 0;
+      if ((legacy_ps9_bypass || ps9_stencil_probe != "original") &&
+          queued_command.shader_state && queued_command.shader_state->vertex_constants) {
+        const std::shared_ptr<const std::vector<uint8_t>> vertex_constants =
+            profile::CpuCall(profile::CpuOp::kConstantMaterialize, [&] { return AuthoritativeConstantState::Materialize(queued_command.shader_state->vertex_constants); });
+        const std::optional<uint32_t> constant_base = DeferredLocalLightConstantBase(
+            queued_command.pipeline_state->vertex_shader_resource->filename);
+        if (vertex_constants && constant_base) {
+          ps9_probe_instance = StableDeferredLocalLightInstanceId(*vertex_constants, *constant_base);
+        }
+      }
+      const bool targeted_ps9_probe =
+          ps9_probe_instance == kApartmentBulbX890Instance && ps9_stencil_probe != "original";
+      if (legacy_ps9_bypass || targeted_ps9_probe) {
+        light_stencil_bypass_command.emplace(queued_command);
+        NativeFixedFunctionState& fixed = light_stencil_bypass_command->fixed_function_state;
+        if (legacy_ps9_bypass || ps9_stencil_probe == "always") {
+          fixed.stencil_enable = 0;
+        } else if (ps9_stencil_probe == "equal-baseline") {
+          fixed.stencil_enable = 1;
+          fixed.two_sided_stencil = 0;
+          fixed.stencil_function = 2;
+          fixed.stencil_reference = 0xFF;
+          fixed.stencil_mask = 0xFF;
+        }
+        command_pointer = &*light_stencil_bypass_command;
+
+        static std::atomic<uint64_t> probe_count{0};
+        const uint64_t probe = probe_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (probe <= 32 || !(probe % 4096)) {
+          REXLOG_INFO(
+              "gta4-native-light-stencil: ps9-probe={} frame={} cmd={} context={:08X} "
+              "instance={:016X} probe={} technique={} mode={} ps={:016X} probe-mode={} "
+              "stencil={} function={} reference={:02X}",
+              probe, submitted_frame, command_index, queued_command.light_trace_id,
+              ps9_probe_instance, ArtificialLightProbeName(ps9_probe_instance),
+              queued_command.light_trace_technique, queued_command.light_trace_mode,
+              kDeferredLightingPs9Hash, legacy_ps9_bypass ? "legacy-bypass" : ps9_stencil_probe,
+              fixed.stencil_enable, fixed.stencil_function, fixed.stencil_reference);
+        }
       }
     }
-    const bool legacy_ps9_bypass = REXCVAR_GET(gta4_native_light_ps9_stencil_bypass);
-    const bool targeted_ps9_probe =
-        ps9_probe_instance == kApartmentBulbX890Instance && ps9_stencil_probe != "original";
-    if (ps9_accumulation_draw && (legacy_ps9_bypass || targeted_ps9_probe)) {
-      light_stencil_bypass_command.emplace(queued_command);
-      NativeFixedFunctionState& fixed = light_stencil_bypass_command->fixed_function_state;
-      if (legacy_ps9_bypass || ps9_stencil_probe == "always") {
-        fixed.stencil_enable = 0;
-      } else if (ps9_stencil_probe == "equal-baseline") {
-        fixed.stencil_enable = 1;
-        fixed.two_sided_stencil = 0;
-        fixed.stencil_function = 2;
-        fixed.stencil_reference = 0xFF;
-        fixed.stencil_mask = 0xFF;
-      }
-      command_pointer = &*light_stencil_bypass_command;
 
-      static std::atomic<uint64_t> probe_count{0};
-      const uint64_t probe = probe_count.fetch_add(1, std::memory_order_relaxed) + 1;
-      if (probe <= 32 || !(probe % 4096)) {
-        REXLOG_INFO(
-            "gta4-native-light-stencil: ps9-probe={} frame={} cmd={} context={:08X} "
-            "instance={:016X} probe={} technique={} mode={} ps={:016X} probe-mode={} "
-            "stencil={} function={} reference={:02X}",
-            probe, submitted_frame, command_index, queued_command.light_trace_id,
-            ps9_probe_instance, ArtificialLightProbeName(ps9_probe_instance),
-            queued_command.light_trace_technique, queued_command.light_trace_mode,
-            kDeferredLightingPs9Hash, legacy_ps9_bypass ? "legacy-bypass" : ps9_stencil_probe,
-            fixed.stencil_enable, fixed.stencil_function, fixed.stencil_reference);
-      }
-    }
-
-    const std::string stencil_face_probe = REXCVAR_GET(gta4_native_light_stencil_face_probe);
     constexpr uint64_t kDeferredLightingVs1Hash = 0xA97B1F043F720396ull;
+    std::string stencil_face_probe;
     uint64_t stencil_face_probe_instance = 0;
-    if (stencil_face_probe != "original" && queued_command.pipeline_state &&
+    if (queued_command.pipeline_state &&
         queued_command.pipeline_state->vertex_shader_resource &&
         queued_command.pipeline_state->vertex_shader_resource->hash == kDeferredLightingVs1Hash &&
         !queued_command.pipeline_state->pixel_shader_resource && queued_command.shader_state &&
         queued_command.shader_state->vertex_constants) {
-      const std::shared_ptr<const std::vector<uint8_t>> vertex_constants =
-          profile::CpuCall(profile::CpuOp::kConstantMaterialize, [&] { return AuthoritativeConstantState::Materialize(queued_command.shader_state->vertex_constants); });
-      constexpr size_t kPositionOffset = size_t(209) * 16;
-      if (vertex_constants && vertex_constants->size() >= kPositionOffset + 12) {
-        const uint32_t position_x = LoadGuestWord(*vertex_constants, kPositionOffset + 0);
-        const uint32_t position_y = LoadGuestWord(*vertex_constants, kPositionOffset + 4);
-        const uint32_t position_z = LoadGuestWord(*vertex_constants, kPositionOffset + 8);
-        if (position_y == 0xC3F92482u && position_z == 0x41A8A5E7u &&
-            (position_x == uint32_t(kApartmentBulbX892Instance) ||
-             position_x == uint32_t(kApartmentBulbX890Instance))) {
-          stencil_face_probe_instance = position_x;
+      stencil_face_probe = REXCVAR_GET(gta4_native_light_stencil_face_probe);
+      if (stencil_face_probe != "original") {
+        const std::shared_ptr<const std::vector<uint8_t>> vertex_constants =
+            profile::CpuCall(profile::CpuOp::kConstantMaterialize, [&] { return AuthoritativeConstantState::Materialize(queued_command.shader_state->vertex_constants); });
+        constexpr size_t kPositionOffset = size_t(209) * 16;
+        if (vertex_constants && vertex_constants->size() >= kPositionOffset + 12) {
+          const uint32_t position_x = LoadGuestWord(*vertex_constants, kPositionOffset + 0);
+          const uint32_t position_y = LoadGuestWord(*vertex_constants, kPositionOffset + 4);
+          const uint32_t position_z = LoadGuestWord(*vertex_constants, kPositionOffset + 8);
+          if (position_y == 0xC3F92482u && position_z == 0x41A8A5E7u &&
+              (position_x == uint32_t(kApartmentBulbX892Instance) ||
+               position_x == uint32_t(kApartmentBulbX890Instance))) {
+            stencil_face_probe_instance = position_x;
+          }
         }
       }
     }
@@ -32132,11 +32149,11 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
     // Clears (vkCmdClearAttachments keeps the bound state) and phase markers
     // bind nothing; every other command may bind its own pipelines.
     const bool keeps_draw_state =
-        REXCVAR_GET(gta4_native_keep_draw_state) &&
-        (command.type == CommandType::kClear || command.type == CommandType::kRenderPhaseMarker);
+        (command.type == CommandType::kClear || command.type == CommandType::kRenderPhaseMarker) &&
+        REXCVAR_GET(gta4_native_keep_draw_state);
     if (!descriptor_draw && !keeps_draw_state) {
       native_draw_state_cache_.Reset(); ubo_bound_layout_ = VK_NULL_HANDLE;
-    } else if (keeps_draw_state) {
+    } else if (keeps_draw_state && collect_temp_counters) {
       g_draw_state_kept.fetch_add(1, std::memory_order_relaxed);
     }
     const bool profile_gpu_command =
@@ -32701,11 +32718,11 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
                       handoff.destination.height, handoff.destination.sample_type,
                       handoff.trace_caller));
       }
-      if (PhoneTraceConfig().lineage && command.phone_trace)
+      if (phone_lineage_trace && command.phone_trace)
         RecordPhoneHandoffProbe(command_buffer, command, submitted_frame, uint32_t(command_index), 10);
       const bool handoff_recorded =
           RecordDepthSurfaceHandoff(command_buffer, command, submitted_frame);
-      if (PhoneTraceConfig().lineage && command.phone_trace)
+      if (phone_lineage_trace && command.phone_trace)
         RecordPhoneHandoffProbe(command_buffer, command, submitted_frame, uint32_t(command_index), 11);
       if (NativeRendererEventTraceEnabled()) {
       TraceNativeRendererEvent("command-result",
@@ -32858,7 +32875,8 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
              (!resolve.destination_point.x && !resolve.destination_point.y)) &&
             DecodeGuestSurfaceView(resolve.source, false, view) &&
             view.msaa_samples == xenos::MsaaSamples::k1X;
-        if (!eligible) ++g_present_surface_rejects[present_reject ? present_reject : 12];
+        if (!eligible && collect_temp_counters)
+          ++g_present_surface_rejects[present_reject ? present_reject : 12];
         if (eligible) {
           MarkNativeSurfaceImageUsed(*surface);
           // Should a later frame present without resolving the frontbuffer,
@@ -33894,11 +33912,12 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
       RecordTvTarget(command_buffer,command,target,0);
       RecordTvInputs(command_buffer,command);
     }
-    const bool phone_probe_selected = phone_probe_commands.contains(command_index);
+    const bool phone_probe_selected = has_phone_probe_commands &&
+                                      phone_probe_commands.contains(command_index);
     if (phone_probe_selected) {
       if (rendering) { end_rendering(__LINE__); rendering = false; }
       RecordPhoneProbe(command_buffer, command, target, submitted_frame, uint32_t(command_index), 0);
-      if (PhoneTraceConfig().lineage)
+      if (phone_lineage_trace)
         RecordPhoneLineageInputs(command_buffer, command, submitted_frame, uint32_t(command_index));
     }
     if (water_reflection_probe_frame && command_index == water_reflection_clear_index) {
@@ -33908,7 +33927,9 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
       }
       record_water_reflection_probe(0, command_index, "water-color-before-title-clear", true);
     }
-    const auto pending_scene_checkpoint = scene_write_checkpoint_ordinals.find(command_index);
+    const auto pending_scene_checkpoint =
+        has_scene_write_checkpoints ? scene_write_checkpoint_ordinals.find(command_index)
+                                    : scene_write_checkpoint_ordinals.end();
     if (pending_scene_checkpoint != scene_write_checkpoint_ordinals.end() &&
         pending_scene_checkpoint->second == 1 && target.color_surfaces[0] &&
         target.color_surfaces[0]->format == VK_FORMAT_R16G16B16A16_SFLOAT &&
@@ -34393,8 +34414,12 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
          command_index == room_light_probe_setup_index_);
     const uint64_t artificial_light_trace_record =
         artificial_light_draw ? AcquireArtificialLightTraceRecord(selected_room_probe_draw) : 0;
-    const auto scene_query_checkpoint = scene_write_checkpoint_ordinals.find(command_index);
-    const auto gbuffer_query_checkpoint = gbuffer_write_checkpoint_ordinals.find(command_index);
+    const auto scene_query_checkpoint =
+        has_scene_write_checkpoints ? scene_write_checkpoint_ordinals.find(command_index)
+                                    : scene_write_checkpoint_ordinals.end();
+    const auto gbuffer_query_checkpoint =
+        has_gbuffer_write_checkpoints ? gbuffer_write_checkpoint_ordinals.find(command_index)
+                                      : gbuffer_write_checkpoint_ordinals.end();
     const bool scene_write_query = full_translucency_diagnostics &&
                                    scene_query_checkpoint != scene_write_checkpoint_ordinals.end();
     const bool gbuffer_write_query =
@@ -35303,7 +35328,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
     // A setup shader has no color outputs or texture reads, so retaining the
     // current color bindings cannot add a feedback hazard. Do not materialize
     // its inactive guest color descriptors: only borrow already-live bindings.
-    if (rendering && IsLocalStencilSetup(command.lighting) && draw_command) {
+    if (rendering && collect_temp_counters && IsLocalStencilSetup(command.lighting) && draw_command) {
       // TEMP: first failing reuse condition (perf investigation).
       uint32_t fail = 0;
       if (!REXCVAR_GET(gta4_native_reuse_lighting_passes)) fail = 1;
@@ -35314,7 +35339,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
       else if (command.fixed_function_state.depth_write_enable) fail = 6;
       else if (!command.fixed_function_state.stencil_enable) fail = 7;
       else if (diagnostic_frame || legacy_diagnostics || diagnostic_variants_enabled || force_content_probe || fire_images_) fail = 8;
-      else if (PhoneTraceConfig().enabled) fail = 9;
+      else if (phone_trace_enabled) fail = 9;
       else if (postfx_scheduler.scene_capture_pending()) fail = 10;
       else if (!target.depth_surface) fail = 11;
       else if (!HasCurrentPlacementContent(*target.depth_surface, command.pipeline_state->depth_stencil, true, submitted_frame)) fail = 12;
@@ -35355,7 +35380,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
         !command.fixed_function_state.depth_write_enable &&
         command.fixed_function_state.stencil_enable &&
         !diagnostic_frame && !legacy_diagnostics && !diagnostic_variants_enabled &&
-        !force_content_probe && !fire_images_ && !PhoneTraceConfig().enabled &&
+        !force_content_probe && !fire_images_ && !phone_trace_enabled &&
         !postfx_scheduler.scene_capture_pending() &&
         !CachedDiagnosticsEnabled(rex::diagnostics::Category::kNativeProbes) &&
         target.depth_surface && HasCurrentPlacementContent(
@@ -35371,22 +35396,24 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
     }
     if (!rendering || !targets_equal(active_target, target)) {
       if (rendering) {
-        // TEMP: classify why consecutive draws split the rendering scope.
-        uint32_t why = 0;
-        why |= active_target.color_views != target.color_views ? 1u : 0u;
-        why |= active_target.depth_view != target.depth_view ? 2u : 0u;
-        why |= (active_target.color_formats != target.color_formats ||
-                active_target.depth_format != target.depth_format) ? 4u : 0u;
-        why |= active_target.samples != target.samples ? 8u : 0u;
-        why |= (active_target.width != target.width || active_target.height != target.height) ? 16u : 0u;
-        why |= active_target.color_attachment_mask != target.color_attachment_mask ? 32u : 0u;
-        why |= active_target.depth_stencil_attachment_active != target.depth_stencil_attachment_active ? 64u : 0u;
-        why |= active_target.uses_presenter != target.uses_presenter ? 128u : 0u;
-        why |= IsLocalStencilSetup(command.lighting) ? 256u : 0u;
-        why |= diagnostic_pixel_shader ? 512u : 0u;
-        why |= (!target.color_attachment_mask && active_target.color_attachment_mask) ? 1024u : 0u;
-        why |= (target.color_attachment_mask && !active_target.color_attachment_mask) ? 2048u : 0u;
-        ++g_rendering_split_reasons[why & 4095u];
+        if (collect_temp_counters) {
+          // TEMP: classify why consecutive draws split the rendering scope.
+          uint32_t why = 0;
+          why |= active_target.color_views != target.color_views ? 1u : 0u;
+          why |= active_target.depth_view != target.depth_view ? 2u : 0u;
+          why |= (active_target.color_formats != target.color_formats ||
+                  active_target.depth_format != target.depth_format) ? 4u : 0u;
+          why |= active_target.samples != target.samples ? 8u : 0u;
+          why |= (active_target.width != target.width || active_target.height != target.height) ? 16u : 0u;
+          why |= active_target.color_attachment_mask != target.color_attachment_mask ? 32u : 0u;
+          why |= active_target.depth_stencil_attachment_active != target.depth_stencil_attachment_active ? 64u : 0u;
+          why |= active_target.uses_presenter != target.uses_presenter ? 128u : 0u;
+          why |= IsLocalStencilSetup(command.lighting) ? 256u : 0u;
+          why |= diagnostic_pixel_shader ? 512u : 0u;
+          why |= (!target.color_attachment_mask && active_target.color_attachment_mask) ? 1024u : 0u;
+          why |= (target.color_attachment_mask && !active_target.color_attachment_mask) ? 2048u : 0u;
+          ++g_rendering_split_reasons[why & 4095u];
+        }
         end_rendering(__LINE__);
       }
       bool content_ready = true;
@@ -35652,7 +35679,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
       // Probes and diagnostic draw variants add accesses outside the title
       // command stream. Keep their established observation order intact.
       if (!diagnostic_frame && !fire_images_ && !force_content_probe && !diagnostic_variants_enabled &&
-          !PhoneTraceConfig().readbacks && !selected_light_stencil_setup_draw && !light_color_delta_draw &&
+          !phone_trace_readbacks && !selected_light_stencil_setup_draw && !light_color_delta_draw &&
           !postfx_scheduler.scene_capture_pending() &&
           !REXCVAR_GET(gta4_native_light_ps9_stencil_bypass) &&
           REXCVAR_GET(gta4_native_light_ps9_stencil_probe) == "original" &&
@@ -35663,7 +35690,7 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
             producer_depth_resolve_scan);
       }
       // TEMP: load ops of rendering scopes, split by colorless (light setup) scopes.
-      if (target.depth_stencil_attachment_active) {
+      if (collect_temp_counters && target.depth_stencil_attachment_active) {
         const uint32_t key = (color_attachment_count ? 0u : 4u) |
                              (depth_attachment.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? 2u : 0u) |
                              (stencil_attachment.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? 1u : 0u);
@@ -37255,7 +37282,9 @@ bool Gta4NativeGraphicsSystem::RecordNativeFrame(
                                      clears_stencil ? 31 : 32);
       }
     }
-    const auto scene_checkpoint = scene_write_checkpoint_ordinals.find(command_index);
+    const auto scene_checkpoint =
+        has_scene_write_checkpoints ? scene_write_checkpoint_ordinals.find(command_index)
+                                    : scene_write_checkpoint_ordinals.end();
     if (command_recorded && scene_checkpoint != scene_write_checkpoint_ordinals.end() &&
         target.color_surfaces[0] &&
         target.color_surfaces[0]->format == VK_FORMAT_R16G16B16A16_SFLOAT &&
